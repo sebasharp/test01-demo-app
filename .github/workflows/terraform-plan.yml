@@ -84,7 +84,7 @@ jobs:
             const status = '${{ steps.plan.outcome }}';
             const statusIcon = status === 'success' ? '✅' : '❌';
 
-            const output = `## ${{statusIcon}} Terraform Plan: \`${{env}}/${{component}}\`
+            const output = `## ${statusIcon} Terraform Plan: \`${{env}}/${component}\`
 
             **Status:** ${{status}}
             **Environment:** ${{env}}
