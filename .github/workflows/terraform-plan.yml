@@ -1,0 +1,105 @@
+name: Terraform Plan
+
+on:
+  pull_request:
+    branches: [main, dev]
+    paths:
+      - 'infrastructure/**/*.tf'
+      - 'infrastructure/**/*.tfvars'
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  detect-changes:
+    name: Detect Changes
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.detect.outputs.matrix }}
+      has_changes: ${{ steps.detect.outputs.has_changes }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed components
+        id: detect
+        run: |
+          # Detectar ambiente y componentes modificados
+          CHANGES=$(git diff --name-only origin/${{ github.base_ref }}...HEAD | grep -E '^infrastructure/(dev|prod)/[0-9]+-' | sed 's|infrastructure/||' | sort -u || true)
+
+          if [ -z "$CHANGES" ]; then
+            echo "has_changes=false" >> $GITHUB_OUTPUT
+            echo "matrix={}" >> $GITHUB_OUTPUT
+          else
+            # Construir matriz de jobs
+            MATRIX=$(echo "$CHANGES" | jq -R -s -c '
+              split("\n") | map(select(length > 0)) |
+              map(split("/") | {env: .[0], component: .[1]}) |
+              {include: .}
+            ')
+            echo "has_changes=true" >> $GITHUB_OUTPUT
+            echo "matrix=$MATRIX" >> $GITHUB_OUTPUT
+          fi
+
+  plan:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.has_changes == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.detect-changes.outputs.matrix) }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS (${{ matrix.env }})
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ fromJson(format('{"dev":"0","staging":"1","prod":"2"}', secrets.AWS_ACCESS_KEY_ID_DEV, secrets.AWS_ACCESS_KEY_ID_STAGING, secrets.AWS_ACCESS_KEY_ID_PROD))[matrix.env] }}
+          aws-secret-access-key: ${{ fromJson(format('{"dev":"0","staging":"1","prod":"2"}', secrets.AWS_SECRET_ACCESS_KEY_DEV, secrets.AWS_SECRET_ACCESS_KEY_STAGING, secrets.AWS_SECRET_ACCESS_KEY_PROD))[matrix.env] }}
+          aws-region: us-east-1
+
+      - uses: hashicorp/setup-terraform@v3
+
+      - name: Terraform Init
+        working-directory: infrastructure/${{ matrix.env }}/${{ matrix.component }}
+        run: terraform init -input=false
+
+      - name: Terraform Plan
+        id: plan
+        working-directory: infrastructure/${{ matrix.env }}/${{ matrix.component }}
+        run: terraform plan -input=false -no-color
+        continue-on-error: true
+
+      - name: Comment on PR
+        uses: actions/github-script@v7
+        if: always()
+        with:
+          script: |
+            const component = '${{ matrix.component }}';
+            const env = '${{ matrix.env }}';
+            const status = '${{ steps.plan.outcome }}';
+            const statusIcon = status === 'success' ? '✅' : '❌';
+
+            const output = `## ${{statusIcon}} Terraform Plan: \`${{env}}/${{component}}\`
+
+            **Status:** ${{status}}
+            **Environment:** ${{env}}
+            **Component:** ${{component}}
+            `;
+
+            try {
+              await github.rest.issues.createComment({
+                issue_number: context.issue.number,
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                body: output
+              });
+              console.log('Comment posted successfully');
+            } catch (error) {
+              console.error('Failed to post comment:', error.message);
+              console.log('Plan output would have been:', output);
+            }

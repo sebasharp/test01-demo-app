@@ -1,0 +1,36 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+.terraform.lock.hcl
+
+# Terraform plan files (generados por CI)
+*.tfplan
+plan_output.txt
+
+# Backups
+*.bak
+
+# IDE
+.idea/
+.vscode/
+
+# OS
+.DS_Store
+
+# Node modules
+node_modules/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+venv/
+.env
+
+# Build artifacts
+dist/
+build/

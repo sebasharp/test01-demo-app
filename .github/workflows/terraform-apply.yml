@@ -1,0 +1,125 @@
+name: Terraform Apply
+
+on:
+  push:
+    branches: [dev, main]
+    paths:
+      - 'infrastructure/**/*.tf'
+      - 'infrastructure/**/*.tfvars'
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to deploy'
+        required: true
+        default: 'dev'
+        type: choice
+        options: ['dev', 'prod']
+      component:
+        description: 'Component to deploy (leave empty to deploy changed components)'
+        required: false
+      deploy_all:
+        description: 'Deploy all components in order'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  determine-environment:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - name: Determine environment from branch/input
+        id: set-matrix
+        run: |
+          if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
+            ENV="${{ github.event.inputs.environment }}"
+            BRANCH="${{ github.ref_name }}"
+          else
+            BRANCH="${{ github.ref_name }}"
+            if [ "$BRANCH" == "main" ]; then
+              ENV="prod"
+            else
+              ENV="$BRANCH"
+            fi
+          fi
+
+          # Validate environment exists
+          VALID_ENVS="dev prod"
+          if [[ " $VALID_ENVS " =~ " $ENV " ]]; then
+            echo "matrix=[{\"env\": \"$ENV\", \"branch\": \"$BRANCH\"}]" >> $GITHUB_OUTPUT
+          else
+            echo "❌ Invalid environment: $ENV"
+            echo "Valid environments: $VALID_ENVS"
+            exit 1
+          fi
+
+  detect:
+    needs: determine-environment
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include: ${{ fromJson(needs.determine-environment.outputs.matrix) }}
+    outputs:
+      components: ${{ steps.detect.outputs.components }}
+      has_components: ${{ steps.detect.outputs.has_components }}
+      environment: ${{ matrix.env }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect components
+        id: detect
+        run: |
+          if [ -n "${{ github.event.inputs.component }}" ]; then
+            COMPONENTS='["${{ github.event.inputs.component }}"]'
+          elif [ "${{ github.event.inputs.deploy_all }}" == "true" ]; then
+            COMPONENTS=$(find infrastructure/${{ matrix.env }} -maxdepth 1 -type d -name '[0-9]*-*' | sed 's|infrastructure/${{ matrix.env }}/||' | sort | jq -R -s -c 'split("\n") | map(select(length > 0))')
+          else
+            CHANGED=$(git diff --name-only HEAD~1 HEAD | grep -E '^infrastructure/${{ matrix.env }}/[0-9]+-' | sed 's|infrastructure/${{ matrix.env }}/||' | cut -d'/' -f1 | sort -u || true)
+            COMPONENTS=$(echo "$CHANGED" | jq -R -s -c 'split("\n") | map(select(length > 0))')
+          fi
+
+          if [ "$COMPONENTS" == "[]" ] || [ -z "$COMPONENTS" ]; then
+            echo "has_components=false" >> $GITHUB_OUTPUT
+          else
+            echo "has_components=true" >> $GITHUB_OUTPUT
+          fi
+          echo "components=$COMPONENTS" >> $GITHUB_OUTPUT
+
+  apply:
+    needs: [determine-environment, detect]
+    if: needs.detect.outputs.has_components == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      max-parallel: 1
+      matrix:
+        component: ${{ fromJson(needs.detect.outputs.components) }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ fromJson(format('{"dev":"0","staging":"1","prod":"2"}', secrets.AWS_ACCESS_KEY_ID_DEV, secrets.AWS_ACCESS_KEY_ID_STAGING, secrets.AWS_ACCESS_KEY_ID_PROD))[needs.detect.outputs.environment] }}
+          aws-secret-access-key: ${{ fromJson(format('{"dev":"0","staging":"1","prod":"2"}', secrets.AWS_SECRET_ACCESS_KEY_DEV, secrets.AWS_SECRET_ACCESS_KEY_STAGING, secrets.AWS_SECRET_ACCESS_KEY_PROD))[needs.detect.outputs.environment] }}
+          aws-region: us-east-1
+
+      - uses: hashicorp/setup-terraform@v3
+
+      - name: Terraform Init
+        working-directory: infrastructure/${{ needs.detect.outputs.environment }}/${{ matrix.component }}
+        run: terraform init -input=false
+
+      - name: Terraform Apply
+        working-directory: infrastructure/${{ needs.detect.outputs.environment }}/${{ matrix.component }}
+        run: terraform apply -input=false -auto-approve
+
+      - name: Summary
+        run: |
+          echo "## ✅ Deployed: ${{ needs.detect.outputs.environment }}/${{ matrix.component }}" >> $GITHUB_STEP_SUMMARY

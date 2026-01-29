@@ -1,0 +1,22 @@
+bedrock:
+  profile: coe
+  region: us-east-1
+client:
+  display_name: Test Personal
+  name: personal
+environments:
+  dev:
+    aws_profile: lsgonzalez2403
+    backend:
+      bucket: lsg2403-tf-state
+      prefix: test01-demo-app/dev
+      region: us-east-1
+    region: us-east-1
+modules:
+  path: ./modules
+  source: local
+project:
+  created_at: '2026-01-29T00:25:40.632218'
+  full_name: test01-demo-app
+  id: test01
+  name: demo-app
