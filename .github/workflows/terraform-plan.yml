@@ -86,9 +86,9 @@ jobs:
 
             const output = `## ${statusIcon} Terraform Plan: \`${{env}}/${component}\`
 
-            **Status:** ${{status}}
+            **Status:** ${status}
             **Environment:** ${{env}}
-            **Component:** ${{component}}
+            **Component:** ${component}
             `;
 
             try {
